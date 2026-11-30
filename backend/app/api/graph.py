@@ -19,6 +19,7 @@ from ..services.graph_builder import BatchSubmission, GraphBuilderService
 from ..services.text_processor import TextProcessor
 from ..utils.file_parser import FileParser
 from ..utils.logger import get_logger
+from ..utils.http_errors import traceback_text
 from ..utils.locale import t, get_locale, set_locale
 from ..utils.zep_lifecycle import get_graph_readers, graph_lifecycle_lock
 from ..models.task import TaskManager, TaskStatus
@@ -586,7 +587,7 @@ def _build_graph_impl():
             }), 500
         
         # 解析请求
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         project_id = data.get('project_id')
         logger.debug(f"请求参数: project_id={project_id}")
         
@@ -848,7 +849,7 @@ def _build_graph_impl():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -960,7 +961,7 @@ def get_graph_data(graph_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1019,7 +1020,7 @@ def delete_graph(graph_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 

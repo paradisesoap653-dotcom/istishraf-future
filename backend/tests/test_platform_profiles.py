@@ -51,5 +51,10 @@ def test_explicit_platform_overrides_dual_platform_default(tmp_path):
 def test_invalid_platform_is_rejected(tmp_path):
     manager, _ = _manager(tmp_path, twitter=True, reddit=True)
 
-    with pytest.raises(ValueError, match="不支持的平台"):
+    # A platform outside the allow-list must be rejected before any file path
+    # is built from it — ``../state`` must never reach the filesystem.
+    # The assertion avoids the exact wording so it survives translation.
+    with pytest.raises(ValueError) as excinfo:
         manager.get_profiles("sim_test", platform="../state")
+
+    assert "../state" in str(excinfo.value)

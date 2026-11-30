@@ -24,9 +24,17 @@ camel-ai==0.2.78
 
 # ============= 文件处理 =============
 PyMuPDF>=1.24.0
+# 纯 Python 兜底：在没有 PyMuPDF 的环境（serverless）读取 PDF
+pypdf>=4.0.0
 # 编码检测（支持非UTF-8编码的文本文件）
 charset-normalizer>=3.0.0
 chardet>=5.0.0
+
+# ============= 持久化存储（PostgreSQL / Neon） =============
+# 必需：storage.py 与 models/user.py يستوردان psycopg_pool فعليًا.
+# بدونها تفشل كل عملية تخزين دائمة عند ضبط DATABASE_URL.
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
 
 # ============= 工具库 =============
 # 环境变量加载

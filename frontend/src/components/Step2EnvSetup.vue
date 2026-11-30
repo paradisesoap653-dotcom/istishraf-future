@@ -62,6 +62,12 @@
               <span class="stat-label">{{ $t('step2.expectedAgentTotal') }}</span>
             </div>
           </div>
+
+          <!-- خطأ ظاهر: بدونه يفشل التجهيز صامتًا ولا يعرف المستخدم ما حدث -->
+          <div v-if="prepareError" class="error-banner" role="alert">
+            <span class="error-icon">⚠</span>
+            <span class="error-text">{{ prepareError }}</span>
+          </div>
         </div>
       </div>
 
@@ -176,8 +182,17 @@ const prepareProgress = ref(0)
 const profiles = ref([])
 const expectedTotal = ref(null)
 const isReady = ref(false)
+const prepareError = ref('')
+
+// يمنع نداءين متزامنين لـ /prepare من نفس النسخة (نقرة مزدوجة، إعادة
+// تحميل سريعة). الخادم أيضًا يحرس نفسه، لكن هذا يمنع التكرار من المصدر.
+const prepareStarted = ref(false)
 
 let pollTimer = null
+let pollStartedAt = 0
+
+// سقف زمني للمراقبة: بعده نوقف الاستعلام بدل الاستدارة للأبد.
+const MAX_PREPARE_WAIT_MS = 45 * 60 * 1000
 
 const addLog = (msg) => {
   emit('add-log', msg)
@@ -187,49 +202,100 @@ const handleStartSimulation = () => {
   emit('next-step', {})
 }
 
+const stopPolling = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
 const startPrepareSimulation = async () => {
   if (!props.simulationId) return
-  
+  if (prepareStarted.value) return
+
+  prepareStarted.value = true
   addLog(t('log.preparingSimEnv'))
   emit('update-status', 'processing')
-  
+
   try {
     const res = await prepareSimulation({
       simulation_id: props.simulationId,
       use_llm_for_profiles: true,
       parallel_profile_count: 5
     })
-    
-    if (res.success && res.data) {
-      taskId.value = res.data.task_id
-      if (res.data.already_prepared) {
-        phase.value = 4
-        isReady.value = true
-        emit('update-status', 'completed')
-        return
-      }
-      startPolling()
+
+    if (!res || !res.success || !res.data) {
+      prepareError.value = (res && res.error) || t('log.prepareFailed')
+      addLog(prepareError.value)
+      emit('update-status', 'failed')
+      return
     }
+
+    taskId.value = res.data.task_id || null
+    expectedTotal.value = res.data.expected_entities_count ?? expectedTotal.value
+
+    if (res.data.already_prepared) {
+      phase.value = 4
+      isReady.value = true
+      emit('update-status', 'completed')
+      return
+    }
+
+    // لا معرّف مهمة = لا شيء نتابعه. لا نبدأ حلقة استعلام لا تنتهي.
+    if (!taskId.value) {
+      prepareError.value = t('log.prepareFailed')
+      addLog(prepareError.value)
+      emit('update-status', 'failed')
+      return
+    }
+
+    // الخادم يردّ in_progress عند وجود مهمة تحضير قائمة: نتبعها بدل
+    // إطلاق تحضير ثانٍ.
+    if (res.data.in_progress) {
+      addLog(t('log.prepareAlreadyRunning'))
+    }
+
+    startPolling()
   } catch (err) {
-    addLog('تنبيه أثناء تهيئة البيئة: ' + err.message)
+    prepareError.value = err?.message || t('log.prepareFailed')
+    addLog(prepareError.value)
+    emit('update-status', 'failed')
   }
 }
 
 const startPolling = () => {
-  if (pollTimer) clearInterval(pollTimer)
-  
+  stopPolling()
+  pollStartedAt = Date.now()
+
   // الاستعلام كل ثانيتين لتحديث نسبة التقدم والمراحل بسرعة
   pollTimer = setInterval(async () => {
     try {
+      if (Date.now() - pollStartedAt > MAX_PREPARE_WAIT_MS) {
+        stopPolling()
+        prepareError.value = t('log.prepareTimeout')
+        addLog(prepareError.value)
+        emit('update-status', 'failed')
+        return
+      }
+
       const res = await getPrepareStatus({
         task_id: taskId.value,
         simulation_id: props.simulationId
       })
-      
-      if (res.success && res.data) {
+
+      if (res && res.success && res.data) {
         const data = res.data
         prepareProgress.value = data.progress || 0
-        
+
+        // فشل التحضير: نوقف المراقبة ونُظهر الخطأ بدل الانتظار الصامت.
+        if (data.status === 'failed') {
+          stopPolling()
+          prepareError.value = data.error || t('log.prepareFailed')
+          addLog(prepareError.value)
+          emit('update-status', 'failed')
+          return
+        }
+
         // تحديث الفازات بناءً على النسبة
         if (prepareProgress.value > 25 && prepareProgress.value <= 50) phase.value = 2
         else if (prepareProgress.value > 50 && prepareProgress.value <= 75) phase.value = 3
@@ -237,13 +303,14 @@ const startPolling = () => {
           phase.value = 4
           isReady.value = true
           emit('update-status', 'completed')
-          clearInterval(pollTimer)
+          stopPolling()
+          return
         }
       }
-      
+
       // جلب البروفايلات في الخلفية
       const profRes = await getSimulationProfilesRealtime(props.simulationId)
-      if (profRes.success && profRes.data) {
+      if (profRes && profRes.success && profRes.data) {
         profiles.value = profRes.data.profiles || []
       }
     } catch (e) {
@@ -266,7 +333,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  stopPolling()
 })
 </script>
 
@@ -285,4 +352,7 @@ onUnmounted(() => {
 .action-group.dual { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
 .system-logs { background: #000; color: #DDD; padding: 16px; font-family: monospace; }
 .log-content { height: 80px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.error-banner { margin-top: 12px; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 6px; background: #FDECEA; border: 1px solid #F5C6CB; color: #8A1C1C; font-size: 13px; line-height: 1.6; }
+.error-icon { flex-shrink: 0; }
+.error-text { word-break: break-word; }
 </style>

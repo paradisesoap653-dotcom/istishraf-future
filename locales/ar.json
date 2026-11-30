@@ -446,7 +446,8 @@
     "envRunning": "البيئة قيد التشغيل وجاهزة لأوامر المقابلة",
     "envNotRunningShort": "البيئة متوقفة أو مغلقة",
     "requireGraphIdAndQuery": "يرجى تزويد graph_id ونص البحث",
-    "initReportAgent": "جارٍ تهيئة وكيل التقارير..."
+    "initReportAgent": "جارٍ تهيئة وكيل التقارير...",
+    "prepareAlreadyRunning": "التحضير جارٍ بالفعل لهذه المحاكاة. انتظر انتهاء المهمة الحالية قبل طلب إعادة التوليد."
   },
   "progress": {
     "initGraphService": "جارٍ تهيئة خدمة بناء الشبكة...",
@@ -553,7 +554,7 @@
     "zepEntitiesFound": "تم استخراج {count} كياناً من شبكة Zep",
     "entityTypes": "  └─ أنواع الكيانات: {types}",
     "startPollingProgress": "متابعة تقدم التجهيز...",
-    "prepareFailed": "فشل التجهيز: {error}",
+    "prepareFailed": "فشل تجهيز بيئة المحاكاة.",
     "prepareException": "خطأ في التجهيز: {error}",
     "prepareComplete": "✓ اكتمل تجهيز البيئة",
     "prepareFailedWithError": "✗ فشل التجهيز: {error}",
@@ -623,7 +624,9 @@
     "getReportInfoFailed": "تعذر جلب معلومات التقرير: {error}",
     "enterStep": "الانتقال إلى المرحلة {step}: {name}",
     "returnToStep": "العودة إلى المرحلة {step}: {name}",
-    "customSimRounds": "جولات محاكاة مخصصة: {rounds} جولة"
+    "customSimRounds": "جولات محاكاة مخصصة: {rounds} جولة",
+    "prepareAlreadyRunning": "التجهيز جارٍ بالفعل — نتابع نفس المهمة.",
+    "prepareTimeout": "تجاوز تجهيز المحاكاة الحدّ الزمني المسموح. أعد المحاولة."
   },
   "report": {
     "taskStarted": "بدأت مهمة توليد التقرير",

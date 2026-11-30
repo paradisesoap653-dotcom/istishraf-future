@@ -534,18 +534,15 @@ def verify_auth_token(token: str) -> Optional[Dict[str, Any]]:
         db_user = UserStore.get_user_by_id(int(uid))
         if db_user:
             return db_user
-        # Serverless cold-start fallback: trust cryptographically signed token claims
-        if payload.get("email") and payload.get("role"):
-            return {
-                "id": int(uid),
-                "name": payload.get("name") or "مستخدم",
-                "email": payload.get("email"),
-                "role": payload.get("role"),
-                "daily_quota": int(payload.get("daily_quota", 5)),
-                "created_at": payload.get("created_at") or "",
-            }
+        # لا يوجد سجل للمستخدم في القاعدة (حساب محذوف أو قاعدة مؤقتة):
+        # نرفض بدل الوثوق بمطالبات الرمز. مسار الوثوق بالمطالبات كان ميتًا
+        # (لا يصل إلى get_current_user)، وكان فتحه لاحقًا يعني منح صلاحية
+        # مدير لكل من يوقّع رمزًا.
         return None
     except (BadSignature, SignatureExpired, ValueError, TypeError):
+        return None
+    except Exception:  # noqa: BLE001 - عطل قاعدة/تشغيل لا يجب أن يسقط الطلب
+        # نغلق الباب: أي خطأ غير متوقع = لا مصادقة.
         return None
 
 
@@ -559,20 +556,9 @@ def get_current_user() -> Optional[Dict[str, Any]]:
     if not payload:
         return None
 
-    # ``verify_auth_token`` يعيد سجل المستخدم من القاعدة حين يكون موجودًا،
-    # ونعيد القراءة فقط إذا جاء من مسار لا يقرأ القاعدة.
-    if payload.get("is_active") is not None:
-        fresh = payload
-    else:
-        raw_uid = payload.get("uid") or payload.get("id")
-        try:
-            fresh = UserStore.get_user_by_id(int(raw_uid)) if raw_uid else None
-        except Exception:
-            fresh = None
-
-    if not fresh:
-        return None
-    # حساب موقوف أو محذوف لا يبقى فعّالًا بتوكن قديم
+    # ``verify_auth_token`` لا يعيد إلا سجلًّا قادمًا من القاعدة (فيه
+    # ``is_active``) أو لا شيء. حساب موقوف أو محذوف لا يبقى فعّالًا بتوكن قديم.
+    fresh = payload
     if fresh.get("is_active") is False:
         return None
 

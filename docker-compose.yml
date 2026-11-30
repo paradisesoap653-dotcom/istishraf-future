@@ -4,7 +4,9 @@ services:
     container_name: istishraf-app
     restart: unless-stopped
     ports:
-      - "5001:5001"
+      # الحاوية تُصغي على 7860 (PORT في Dockerfile) — لا على 5001.
+      # كان التوصيف يربط 5001:5001 فلا شيء يستقبل الطلب على المنفذ 5001.
+      - "5001:7860"
     env_file:
       - .env
     volumes:

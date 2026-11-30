@@ -408,7 +408,8 @@
     "envRunning": "Environment is running and ready for Interview commands",
     "envNotRunningShort": "Environment not running or closed",
     "requireGraphIdAndQuery": "Please provide graph_id and query",
-    "initReportAgent": "Initializing Report Agent..."
+    "initReportAgent": "Initializing Report Agent...",
+    "prepareAlreadyRunning": "Preparation is already running for this simulation. Wait for the current task to finish before requesting a regeneration."
   },
   "progress": {
     "initGraphService": "Initializing graph build service...",
@@ -515,7 +516,7 @@
     "zepEntitiesFound": "Found {count} entities from Zep graph",
     "entityTypes": "  └─ Entity types: {types}",
     "startPollingProgress": "Polling preparation progress...",
-    "prepareFailed": "Preparation failed: {error}",
+    "prepareFailed": "Failed to prepare the simulation environment.",
     "prepareException": "Preparation error: {error}",
     "prepareComplete": "✓ Preparation complete",
     "prepareFailedWithError": "✗ Preparation failed: {error}",
@@ -585,7 +586,9 @@
     "getReportInfoFailed": "Failed to get report info: {error}",
     "enterStep": "Entering Step {step}: {name}",
     "returnToStep": "Returning to Step {step}: {name}",
-    "customSimRounds": "Custom simulation rounds: {rounds} rounds"
+    "customSimRounds": "Custom simulation rounds: {rounds} rounds",
+    "prepareAlreadyRunning": "Preparation is already running — following the same task.",
+    "prepareTimeout": "Simulation preparation exceeded the allowed time. Please retry."
   },
   "report": {
     "taskStarted": "Report generation task started",

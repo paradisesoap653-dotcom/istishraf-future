@@ -4,6 +4,7 @@ Step2: Zep实体读取与过滤、OASIS模拟准备与运行（全程自动化�
 """
 
 import os
+import threading
 import traceback
 from contextlib import nullcontext
 from flask import request, jsonify, send_file
@@ -22,11 +23,35 @@ from ..services.simulation_runner import (
 )
 from ..services.zep_graph_memory_updater import ZepGraphMemoryManager
 from ..utils.logger import get_logger
+from ..utils.http_errors import traceback_text
 from ..utils.locale import t, get_locale, set_locale
 from ..utils.zep_lifecycle import get_graph_readers, graph_lifecycle_lock
 from ..models.project import ProjectManager
 
 logger = get_logger('mirofish.api.simulation')
+
+# ── سجلّ مهام التهيئة الجارية ─────────────────────────────────────────────
+# /prepare عملية طويلة تُطلق خيطًا في الخلفية. نداءها مرتين (إعادة فتح
+# الخطوة، نقرة مزدوجة، إعادة تحميل الصفحة) كان يُطلق خيطين يكتبان على
+# ملفات البروفايلات نفسها: تكلفة ضعف على النموذج وسباق على الملفات.
+# السجلّ يربط المحاكاة بمهمة نشطة واحدة، والنداء الثاني يتبع الأولى.
+_prepare_lock = threading.Lock()
+_prepare_inflight: dict = {}
+
+
+def _prepare_task_inflight(simulation_id: str):
+    """معرّف مهمة التهيئة الجارية لهذه المحاكاة، أو None."""
+    with _prepare_lock:
+        return _prepare_inflight.get(simulation_id)
+
+
+def _set_prepare_inflight(simulation_id: str, task_id) -> None:
+    """سجّل/امسح مهمة التهيئة الجارية لهذه المحاكاة."""
+    with _prepare_lock:
+        if task_id is None:
+            _prepare_inflight.pop(simulation_id, None)
+        else:
+            _prepare_inflight[simulation_id] = task_id
 
 
 def _get_default_platform(simulation_id: str) -> str:
@@ -125,7 +150,7 @@ def get_graph_entities(graph_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -152,7 +177,7 @@ def get_entity_detail(graph_id: str, entity_uuid: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -183,7 +208,7 @@ def get_entities_by_type(graph_id: str, entity_type: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -219,7 +244,7 @@ def create_simulation():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         project_id = data.get('project_id')
         if not project_id:
@@ -275,7 +300,7 @@ def create_simulation():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -465,7 +490,7 @@ def prepare_simulation():
     from ..config import Config
     
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         simulation_id = data.get('simulation_id')
         if not simulation_id:
@@ -506,6 +531,33 @@ def prepare_simulation():
                 })
             else:
                 logger.info(f"模拟 {simulation_id} 未准备完成，将启动准备任务")
+
+        # تهيئة جارية بالفعل؟ لا نطلق خيطًا ثانيًا على الملفات نفسها.
+        inflight_task_id = _prepare_task_inflight(simulation_id)
+        if inflight_task_id:
+            if force_regenerate:
+                return jsonify({
+                    "success": False,
+                    "code": "prepare_in_progress",
+                    "error": t('api.prepareAlreadyRunning'),
+                    "task_id": inflight_task_id,
+                }), 409
+            logger.info(
+                f"模拟 {simulation_id} 已在准备中 (task={inflight_task_id})，沿用现有任务"
+            )
+            return jsonify({
+                "success": True,
+                "data": {
+                    "simulation_id": simulation_id,
+                    "task_id": inflight_task_id,
+                    "status": "preparing",
+                    "message": t('api.prepareStarted'),
+                    "already_prepared": False,
+                    "in_progress": True,
+                    "expected_entities_count": state.entities_count,
+                    "entity_types": state.entity_types,
+                }
+            })
         
         # 从项目获取必要信息
         project = ProjectManager.get_project(state.project_id)
@@ -562,7 +614,10 @@ def prepare_simulation():
         # 更新模拟状态（包含预先获取的实体数量）
         state.status = SimulationStatus.PREPARING
         manager._save_simulation_state(state)
-        
+
+        # 标记为进行中，防止第二次 /prepare 启动并行任务
+        _set_prepare_inflight(simulation_id, task_id)
+
         # Capture locale before spawning background thread
         current_locale = get_locale()
 
@@ -668,13 +723,16 @@ def prepare_simulation():
             except Exception as e:
                 logger.error(f"准备模拟失败: {str(e)}")
                 task_manager.fail_task(task_id, str(e))
-                
+
                 # 更新模拟状态为失败
                 state = manager.get_simulation(simulation_id)
                 if state:
                     state.status = SimulationStatus.FAILED
                     state.error = str(e)
                     manager._save_simulation_state(state)
+            finally:
+                # إخلاء السجلّ دائمًا: وإلا بقيت المحاكاة «قيد التحضير» إلى الأبد
+                _set_prepare_inflight(simulation_id, None)
         
         # 启动后台线程（在 Vercel Serverless 环境中同步执行）
         if Config.IS_SERVERLESS:
@@ -707,7 +765,7 @@ def prepare_simulation():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -742,7 +800,7 @@ def get_prepare_status():
     from ..models.task import TaskManager
     
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         task_id = data.get('task_id')
         simulation_id = data.get('simulation_id')
@@ -853,7 +911,7 @@ def get_simulation(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -924,7 +982,7 @@ def delete_simulation(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -961,7 +1019,7 @@ def list_simulations():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1155,7 +1213,7 @@ def get_simulation_history():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1193,7 +1251,7 @@ def get_simulation_profiles(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1308,7 +1366,7 @@ def get_simulation_profiles_realtime(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1445,7 +1503,7 @@ def get_simulation_config_realtime(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1481,7 +1539,7 @@ def get_simulation_config(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1512,7 +1570,7 @@ def download_simulation_config(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1564,7 +1622,7 @@ def download_simulation_script(script_name: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1584,7 +1642,7 @@ def generate_profiles():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         graph_id = data.get('graph_id')
         if not graph_id:
@@ -1638,7 +1696,7 @@ def generate_profiles():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1686,7 +1744,7 @@ def start_simulation():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
 
         simulation_id = data.get('simulation_id')
         if not simulation_id:
@@ -1944,7 +2002,7 @@ def start_simulation():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": detail
+            "traceback": traceback_text()
         }), 500
 
 
@@ -1969,7 +2027,7 @@ def stop_simulation():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         simulation_id = data.get('simulation_id')
         if not simulation_id:
@@ -2019,7 +2077,7 @@ def stop_simulation():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2338,7 +2396,7 @@ def get_run_status(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2443,7 +2501,7 @@ def get_run_status_detail(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2497,7 +2555,7 @@ def get_simulation_actions(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2537,7 +2595,7 @@ def get_simulation_timeline(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2564,7 +2622,7 @@ def get_agent_stats(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2870,7 +2928,7 @@ def get_simulation_posts(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -2945,7 +3003,7 @@ def get_simulation_comments(simulation_id: str):
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -3003,7 +3061,7 @@ def interview_agent():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         simulation_id = data.get('simulation_id')
         agent_id = data.get('agent_id')
@@ -3076,7 +3134,7 @@ def interview_agent():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -3125,7 +3183,7 @@ def interview_agents_batch():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
 
         simulation_id = data.get('simulation_id')
         interviews = data.get('interviews')
@@ -3214,7 +3272,7 @@ def interview_agents_batch():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -3252,7 +3310,7 @@ def interview_all_agents():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
 
         simulation_id = data.get('simulation_id')
         prompt = data.get('prompt')
@@ -3317,7 +3375,7 @@ def interview_all_agents():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -3356,7 +3414,7 @@ def get_interview_history():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         simulation_id = data.get('simulation_id')
         platform = data.get('platform')  # 不指定则返回两个平台的历史
@@ -3389,7 +3447,7 @@ def get_interview_history():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -3418,7 +3476,7 @@ def get_env_status():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         simulation_id = data.get('simulation_id')
         
@@ -3454,7 +3512,7 @@ def get_env_status():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500
 
 
@@ -3485,7 +3543,7 @@ def close_simulation_env():
         }
     """
     try:
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         
         simulation_id = data.get('simulation_id')
         timeout = data.get('timeout', 30)
@@ -3524,5 +3582,5 @@ def close_simulation_env():
         return jsonify({
             "success": False,
             "error": str(e),
-            "traceback": traceback.format_exc()
+            "traceback": traceback_text()
         }), 500

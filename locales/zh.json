@@ -408,7 +408,8 @@
     "envRunning": "环境正在运行，可以接收Interview命令",
     "envNotRunningShort": "环境未运行或已关闭",
     "requireGraphIdAndQuery": "请提供 graph_id 和 query",
-    "initReportAgent": "初始化Report Agent..."
+    "initReportAgent": "初始化Report Agent...",
+    "prepareAlreadyRunning": "该模拟的准备任务已在进行中。请等待当前任务结束后再请求重新生成。"
   },
   "progress": {
     "initGraphService": "初始化图谱构建服务...",
@@ -515,7 +516,7 @@
     "zepEntitiesFound": "从Zep图谱读取到 {count} 个实体",
     "entityTypes": "  └─ 实体类型: {types}",
     "startPollingProgress": "开始轮询准备进度...",
-    "prepareFailed": "准备失败: {error}",
+    "prepareFailed": "模拟环境准备失败。",
     "prepareException": "准备异常: {error}",
     "prepareComplete": "✓ 准备工作已完成",
     "prepareFailedWithError": "✗ 准备失败: {error}",
@@ -585,7 +586,9 @@
     "getReportInfoFailed": "获取报告信息失败: {error}",
     "enterStep": "进入 Step {step}: {name}",
     "returnToStep": "返回 Step {step}: {name}",
-    "customSimRounds": "自定义模拟轮数: {rounds} 轮"
+    "customSimRounds": "自定义模拟轮数: {rounds} 轮",
+    "prepareAlreadyRunning": "准备已在进行中 — 正在跟踪同一任务。",
+    "prepareTimeout": "模拟准备超过允许的时间。请重试。"
   },
   "report": {
     "taskStarted": "报告生成任务开始",

@@ -36,6 +36,17 @@ export default defineConfig({
   },
   build: {
     outDir: 'webroot',
-    emptyOutDir: true
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // تقسيم المكتبات: الحزمة كانت ملفًا واحدًا بحجم 641KB (‏210KB مضغوطة).
+        // تقسيمها يسرّع أول تحميل على الهاتف ويُسقط تحذير حجم الحزمة.
+        manualChunks: {
+          'vendor-vue': ['vue', 'vue-router', 'vue-i18n'],
+          'vendor-d3': ['d3'],
+          'vendor-http': ['axios']
+        }
+      }
+    }
   }
 })

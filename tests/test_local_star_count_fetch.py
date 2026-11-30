@@ -294,7 +294,10 @@ class FetchStarCountTests(unittest.TestCase):
         self.assertNotIn("gh pr merge", workflow)
         self.assertNotIn("merge_method=", workflow)
         self.assertNotIn("pulls/$pr_number/reviews", workflow)
-        self.assertNotIn("git/refs/heads/$update_branch", workflow)
+        # الفرع المؤقّت يُقرأ فقط (قراءة مفردة للمرجع) ولا يُحذف أبدًا.
+        self.assertNotIn("git update-ref -d", workflow)
+        self.assertNotIn("git push origin :", workflow)
+        self.assertNotIn("git branch -D", workflow)
         self.assertNotIn("Verify published main without tokens", workflow)
         self.assertNotIn("Delete verified temporary branch", workflow)
         self.assertNotIn("merged_by", workflow)
