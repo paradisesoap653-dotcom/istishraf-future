@@ -72,7 +72,9 @@ class TaskManager:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
                     cls._instance._tasks: Dict[str, Task] = {}
-                    cls._instance._task_lock = threading.Lock()
+                    # RLock لا Lock: ``update_task`` يحسب قفله ثم يستدعي
+                    # ``_load_task`` التي تأخذ القفل نفسه.
+                    cls._instance._task_lock = threading.RLock()
         return cls._instance
     
     def create_task(self, task_type: str, metadata: Optional[Dict] = None) -> str:
@@ -137,26 +139,57 @@ class TaskManager:
                 if db_at is None or (cached_at and db_at <= cached_at):
                     return task
             if d:
-                try:
-                    restored = Task(
-                        task_id=d["task_id"],
-                        task_type=d.get("task_type", ""),
-                        status=TaskStatus(d.get("status", "pending")),
-                        created_at=datetime.fromisoformat(d["created_at"]),
-                        updated_at=datetime.fromisoformat(d["updated_at"]),
-                        progress=d.get("progress", 0),
-                        message=d.get("message", ""),
-                        result=d.get("result"),
-                        error=d.get("error"),
-                        metadata=d.get("metadata") or {},
-                        progress_detail=d.get("progress_detail") or {},
-                    )
-                    self._tasks[task_id] = restored
-                    return restored
-                except Exception:
+                restored = self._task_from_dict(d)
+                if restored is None:
                     return None
+                self._tasks[task_id] = restored
+                return restored
             return None
     
+    @classmethod
+    def _task_from_dict(cls, d: Dict[str, Any]) -> Optional[Task]:
+        """أعد بناء مهمة من تمثيلها المخزَّن."""
+        try:
+            return Task(
+                task_id=d["task_id"],
+                task_type=d.get("task_type", ""),
+                status=TaskStatus(d.get("status", "pending")),
+                created_at=datetime.fromisoformat(d["created_at"]),
+                updated_at=datetime.fromisoformat(d["updated_at"]),
+                progress=d.get("progress", 0),
+                message=d.get("message", ""),
+                result=d.get("result"),
+                error=d.get("error"),
+                metadata=d.get("metadata") or {},
+                progress_detail=d.get("progress_detail") or {},
+            )
+        except Exception:
+            return None
+
+    def _load_task(self, task_id: str) -> Optional[Task]:
+        """أعِد المهمة من الذاكرة أو من التخزين الدائم.
+
+        العامل المستقل يعمل في عملية أخرى: المهمة أُنشئت في عملية الويب
+        وهي غير موجودة في ذاكرة العامل. بدون هذا joker كان أي تحديث للحالة
+        من العامل بلا أثر، فتبقى المهمة «قيد المعالجة» إلى الأبد ولا يرى
+        المستخدم خطأً أبدًا.
+        """
+        with self._task_lock:
+            task = self._tasks.get(task_id)
+            if task is not None:
+                return task
+
+            fpath = self._task_file(task_id)
+            if not storage.exists(fpath):
+                return None
+            data = storage.read_json_fresh(fpath)
+            if not isinstance(data, dict):
+                return None
+            restored = self._task_from_dict(data)
+            if restored is not None:
+                self._tasks[task_id] = restored
+            return restored
+
     def update_task(
         self,
         task_id: str,
@@ -169,7 +202,7 @@ class TaskManager:
     ):
         """
         更新任务状态
-        
+
         Args:
             task_id: 任务ID
             status: 新状态
@@ -181,6 +214,10 @@ class TaskManager:
         """
         with self._task_lock:
             task = self._tasks.get(task_id)
+            if task is None:
+                # المهمة لم تُنشأ في هذه العملية (العامل المستقل مثلًا):
+                # نعيد بناؤها من التخزين الدائم حتى يُحفظ التحديث.
+                task = self._load_task(task_id)
             if task:
                 task.updated_at = datetime.now()
                 if status is not None:

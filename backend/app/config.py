@@ -1,6 +1,7 @@
 """\n配置管理\n统一从项目根目录的 .env 文件加载配置\n"""
 
 import os
+import secrets
 from dotenv import load_dotenv
 
 # 加载项目根目录的 .env 文件
@@ -19,6 +20,49 @@ else:
 _IS_SERVERLESS = bool(os.environ.get('VERCEL') or os.environ.get('AWS_LAMBDA_FUNCTION_NAME'))
 _DEFAULT_UPLOAD_DIR = '/tmp/istishraf_uploads' if _IS_SERVERLESS else os.path.join(os.path.dirname(__file__), '../uploads')
 
+# ==================== مفتاح توقيع الجلسات (SECRET_KEY) ====================
+# كان قيمته الافتراضية ثابتة ومعروفة للجميع ('mirofish-secret-key')، وبه يستطيع أي
+# شخص التوقيع بنفسه رمز دخول صالحًا لمستخدم بصلاحية مدير — تجاوز كامل للمصادقة.
+#
+# القاعدة الآن: لا يوجد قيمة افتراضية ثابتة أبدًا. الترتيب:
+#   1) متغيّر البيئة SECRET_KEY (المطلوب في النشر متعدّد النسخ).
+#   2) ملف محلي مُنشأ تلقائيًا (.secret_key) ليبقى المفتاح ثابتًا بين إعادات
+#      التشغيل على نسخة واحدة.
+#   3) مفتاح عشوائي مؤقّت إن تعذّر الكتابة (serverless): الجلسات لا تبقى بعد
+#      إعادة التشغيل، لكن لا يمكن لأحد التوقيع من خارج التطبيق.
+_SECRET_KEY_FILE = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), '../../.secret_key')
+)
+
+
+def _resolve_secret_key() -> str:
+    """أعِد مفتاح توقيع صالحًا بلا قيمة افتراضية معروفة."""
+    configured = (os.environ.get('SECRET_KEY') or '').strip()
+    if configured:
+        return configured
+
+    try:
+        if os.path.exists(_SECRET_KEY_FILE):
+            existing = open(_SECRET_KEY_FILE, 'r', encoding='utf-8').read().strip()
+            if existing:
+                return existing
+        generated = secrets.token_urlsafe(48)
+        os.makedirs(os.path.dirname(_SECRET_KEY_FILE), exist_ok=True)
+        with open(_SECRET_KEY_FILE, 'w', encoding='utf-8') as handle:
+            handle.write(generated)
+        try:
+            os.chmod(_SECRET_KEY_FILE, 0o600)
+        except OSError:
+            pass
+        return generated
+    except OSError:
+        # لايمكن الكتابة: مفتاح مؤقّت. آمن (لا يمكن التوقيع من الخارج)،
+        # لكنه يُبطل الجلسات عند كل إعادة تشغيل.
+        return secrets.token_urlsafe(48)
+
+
+_SECRET_KEY = _resolve_secret_key()
+
 
 class Config:
     """Flask配置类"""
@@ -26,7 +70,7 @@ class Config:
     IS_SERVERLESS = _IS_SERVERLESS
     
     # Flask配置
-    SECRET_KEY = os.environ.get('SECRET_KEY', 'mirofish-secret-key')
+    SECRET_KEY = _SECRET_KEY
     DEBUG = os.environ.get('FLASK_DEBUG', 'False').lower() == 'true'
 
     # في الاختبارات نسمح بالطلبات المجهولة افتراضيًا حتى لا تتعطل اختبارات
@@ -70,6 +114,12 @@ class Config:
     MAX_CONTENT_LENGTH = 50 * 1024 * 1024  # 50MB
     UPLOAD_FOLDER = os.environ.get('ISTISHRAF_UPLOAD_DIR', _DEFAULT_UPLOAD_DIR)
     ALLOWED_EXTENSIONS = {'pdf', 'md', 'txt', 'markdown', 'docx', 'csv', 'json'}
+
+    # ملف البيئة في جذر المشروع (يُحدَّث من واجهة إدارة المفاتيح).
+    # مسار قابل للتجاوز في الاختبارات حتى لا نكتب في المستودع.
+    ENV_FILE_PATH = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), '../../.env')
+    )
     
     # 文本处理配置
     DEFAULT_CHUNK_SIZE = 500  # 默认切块大小
@@ -106,6 +156,15 @@ class Config:
             errors.append("ZEP_API_KEY 未配置")
         if os.environ.get("ZEP_API_URL"):
             errors.append("ZEP_API_URL 不受支持；MiroFish 仅连接 Zep Cloud")
+        if not (os.environ.get('SECRET_KEY') or '').strip():
+            # المفتاح مُولَّد تلقائيًا (ملف .secret_key أو قيمة مؤقتة).
+            # تحذير لا خطأ: التطبيق يعمل، لكن和生产 multi-instance يحتاج ضبطه.
+            import warnings
+            warnings.warn(
+                "SECRET_KEY غير مضبوط في البيئة: تم توليد مفتاح تلقائي. "
+                "اضبط SECRET_KEY في كل نسخ الإنتاج حتى لا تتبطل الجلسات.",
+                RuntimeWarning,
+            )
         if cls.DEBUG:
             import warnings
             warnings.warn("Flask DEBUG mode is enabled. Do not use in production.", RuntimeWarning)

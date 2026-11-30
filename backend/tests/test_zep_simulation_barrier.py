@@ -303,6 +303,14 @@ def test_monitor_start_failure_terminates_the_spawned_process(monkeypatch, tmp_p
     terminated = []
     monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path / "runs"))
     monkeypatch.setattr(SimulationRunner, "SCRIPTS_DIR", str(scripts_dir))
+    # نثبّت اختيار المحرّك صراحةً: القرار يعتمد على وجود حزمة camel-oasis
+    # في البيئة (وهي غير مثبّتة في صورة العامل)، فكان هذا الاختبار يمرّ أو
+    # يفشل حسب الجهاز بدل أن يختبر مسار إيقاف العملية.
+    monkeypatch.setattr(
+        SimulationRunner,
+        "_use_serverless_engine",
+        classmethod(lambda _cls: False),
+    )
     monkeypatch.setattr(runner_module.subprocess, "Popen", lambda *_args, **_kwargs: Process())
     monkeypatch.setattr(runner_module.threading, "Thread", BrokenThread)
     monkeypatch.setattr(

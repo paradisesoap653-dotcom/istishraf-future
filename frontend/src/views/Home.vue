@@ -296,6 +296,7 @@ import AuthModal from '../components/AuthModal.vue'
 import AdminUsersModal from '../components/AdminUsersModal.vue'
 import ThemeToggle from '../components/ThemeToggle.vue'
 import { authState, openAuthModal } from '../store/auth'
+import { setPendingUpload } from '../store/pendingUpload'
 
 const router = useRouter()
 const consoleSectionRef = ref(null)
@@ -413,12 +414,12 @@ const scrollToConsole = () => {
 }
 
 const launchSimulationRoute = () => {
-  import('../store/pendingUpload.js').then(({ setPendingUpload }) => {
-    setPendingUpload(files.value, formData.value.simulationRequirement)
-    router.push({
-      name: 'Process',
-      params: { projectId: 'new' }
-    })
+  // استيراد ثابت: المخزن صغير، والتحميل الكسول هنا كان يسبّب تحذير
+  // «dynamic import will not move module into another chunk» بلا فائدة.
+  setPendingUpload(files.value, formData.value.simulationRequirement)
+  router.push({
+    name: 'Process',
+    params: { projectId: 'new' }
   })
 }
 

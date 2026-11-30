@@ -16,6 +16,42 @@ from .config import Config
 from .utils.logger import setup_logger, get_logger
 
 
+def _merge_env_file(env_path: str, updates: dict) -> None:
+    """حدّث مفاتيح محدّدة في ملف .env مع الحفاظ على بقيّة المفاتيح.
+
+    يحافظ على: التعليقات، ترتيب السطور، والمفاتيح غير المذكورة
+    (مثل DATABASE_URL وSECRET_KEY ورمز العامل). الكتابة فوق الملف كانت
+    تحذفها كلها.
+    """
+    lines: list[str] = []
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, 'r', encoding='utf-8') as env_file:
+                lines = env_file.read().splitlines()
+        except OSError:
+            lines = []
+
+    remaining = dict(updates)
+    merged: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#') or '=' not in stripped:
+            merged.append(line)
+            continue
+        key = stripped.split('=', 1)[0].strip()
+        if key in remaining:
+            merged.append(f"{key}={remaining.pop(key)}")
+        else:
+            merged.append(line)
+
+    # المفاتيح الجديدة تُضاف في النهاية
+    for key, value in remaining.items():
+        merged.append(f"{key}={value}")
+
+    with open(env_path, 'w', encoding='utf-8') as env_file:
+        env_file.write('\n'.join(merged).rstrip('\n') + '\n')
+
+
 def create_app(config_class=Config):
     """Flask应用工厂函数"""
     app = Flask(__name__)
@@ -278,17 +314,21 @@ def create_app(config_class=Config):
 
         # على serverless لا نكتب المفاتيح على القرص: /tmp مؤقت ويقرأه أي
         # كود آخر في النسخة، والتعديل لا يُشارك بين النسخ أصلًا.
+        #
+        # مهم: نحدّث الملف بالإيداع لا بالكتابة فوقه. الكتابة كانت تمسح الملف
+        # كاملًا وتترك أربعة مفاتيح فقط، فتفقد DATABASE_URL وSECRET_KEY
+        # ورمز العامل — أي أن قاعدة البيانات الدائمة تنطفئ بعد حفظ مفتاح من
+        # الواجهة، فتُفقد بيانات المستخدمين بصمت.
         if not Config.IS_SERVERLESS:
-            env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../.env'))
-            lines = [
-                f"LLM_API_KEY={Config.LLM_API_KEY or ''}",
-                f"LLM_BASE_URL={Config.LLM_BASE_URL or 'https://api.openai.com/v1'}",
-                f"LLM_MODEL_NAME={Config.LLM_MODEL_NAME or 'gpt-4o-mini'}",
-                f"ZEP_API_KEY={Config.ZEP_API_KEY or ''}",
-            ]
+            env_path = Config.ENV_FILE_PATH
+            updated_env = {
+                'LLM_API_KEY': Config.LLM_API_KEY or '',
+                'LLM_BASE_URL': Config.LLM_BASE_URL or 'https://api.openai.com/v1',
+                'LLM_MODEL_NAME': Config.LLM_MODEL_NAME or 'gpt-4o-mini',
+                'ZEP_API_KEY': Config.ZEP_API_KEY or '',
+            }
             try:
-                with open(env_path, 'w', encoding='utf-8') as env_file:
-                    env_file.write('\n'.join(lines) + '\n')
+                _merge_env_file(env_path, updated_env)
             except OSError as env_err:
                 logger.warning(f"Skipping .env write on read-only fs: {env_err}")
 

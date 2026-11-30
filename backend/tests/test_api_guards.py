@@ -88,12 +88,43 @@ def test_config_update_rejects_non_admin(client):
     assert response.status_code == 403
 
 
-def test_config_update_allows_admin_without_count_users_dependency(client, monkeypatch):
+def test_config_update_allows_admin_without_count_users_dependency(client, monkeypatch, tmp_path):
+    from app.config import Config
+
     admin_email = "guard-admin@example.com"
     monkeypatch.setenv("ADMIN_EMAIL", admin_email)
+    # لا نكتب في جذر المستودع أثناء الاختبار
+    monkeypatch.setattr(Config, "ENV_FILE_PATH", str(tmp_path / ".env"), raising=False)
     user = _make_user(admin_email)
     response = client.post("/api/config/update", json={}, headers=_auth_headers(user))
     assert response.status_code == 200
+
+
+def test_config_update_keeps_unrelated_env_keys(client, monkeypatch, tmp_path):
+    """حفظ مفتاح من الواجهة لا يجوز أن يمسح DATABASE_URL أو SECRET_KEY."""
+    from app.config import Config
+
+    admin_email = "guard-admin-env@example.com"
+    monkeypatch.setenv("ADMIN_EMAIL", admin_email)
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "DATABASE_URL=postgresql://u:p@h/db\nSECRET_KEY=keep-me\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Config, "ENV_FILE_PATH", str(env_path), raising=False)
+
+    user = _make_user(admin_email)
+    response = client.post(
+        "/api/config/update",
+        json={"llm_model_name": "gpt-4o-mini"},
+        headers=_auth_headers(user),
+    )
+    assert response.status_code == 200
+
+    content = env_path.read_text(encoding="utf-8")
+    assert "DATABASE_URL=postgresql://u:p@h/db" in content
+    assert "SECRET_KEY=keep-me" in content
+    assert "LLM_MODEL_NAME=gpt-4o-mini" in content
 
 
 def test_user_cannot_read_another_users_project(client):

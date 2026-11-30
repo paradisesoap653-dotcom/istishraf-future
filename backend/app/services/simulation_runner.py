@@ -585,6 +585,21 @@ class SimulationRunner:
                 cls._sync_simulation_status(simulation_id, RunnerStatus.FAILED, state.error)
 
     @classmethod
+    def _use_serverless_engine(cls) -> bool:
+        """هل نستخدم المحرّك الخفيف بدل تشغيل سكربت OASIS؟
+
+        القرار هنا (لا داخل دالة البدء) ليبقى قابلًا للتثبيت في الاختبارات:
+        كان يعتمد مباشرة على وجود حزمة ``camel-oasis`` في البيئة، وهي غير
+        مثبّتة عمدًا في صورة العامل المستقل. فكان اختبار مسار «إيقاف العملية
+        عند فشل خيط المراقبة» يمرّ أو يفشل حسب الجهاز بدل أن يختبر شيئًا.
+        """
+        if Config.IS_SERVERLESS:
+            return True
+        import importlib.util
+
+        return importlib.util.find_spec("oasis") is None
+
+    @classmethod
     def start_simulation(
         cls,
         simulation_id: str,
@@ -679,9 +694,7 @@ class SimulationRunner:
         else:
             cls._graph_memory_enabled[simulation_id] = False
         
-        import importlib.util
-        use_serverless_engine = Config.IS_SERVERLESS or (importlib.util.find_spec("oasis") is None)
-        if use_serverless_engine:
+        if cls._use_serverless_engine():
             # الأفضل: نفّذ المحاكاة في العامل طويل العمر (حتى ١٢ دقيقة) بدل خيط
             # داخل طلب Vercel يُقتل عند انتهاء الطلب — وهو سبب بقاء المحاكاة
             # «قيد التشغيل» بلا أي تفاعل بعد زيادة عدد الجولات.
