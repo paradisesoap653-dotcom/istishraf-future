@@ -1,0 +1,194 @@
+# تحديث سجلّ نجوم المستودع — أتمتة بلا أسرار في السجلّ.
+#
+# ما تفعله هذا المسار:
+#   1. ينسخ المستودع **دون أي اعتماد** (المستودع عام) — لا خطوة سحب جاهزة
+#      ولا متغيّر أسرار عمدًا: كل اعتماد يُطبع في السجلّ هو مخاطرة.
+#   2. يجلب العدد الإجمالي للنجوم برمز مؤقّت (GITHUB_TOKEN التلقائي) في خطوة
+#      لا تفعل شيئًا آخر.
+#   3. يسجّل العدد عبر أمر `record` في `scripts/star_history.py` **بلا أي رمز**
+#      (GITHUB_TOKEN وGH_TOKEN فارغان) فلا يلمس المُصيّر شبكة GitHub ولا يقرأ أسرارًا.
+#   4. ينشر التغيير عبر pull request يُفتح تلقائيًا للتحقق اليدوي فقط:
+#      لا دمج آلي، ولا مراجعة، ولا حذف للفرع.
+#
+# الأسرار المطلوبة: لا شيء. الرمز الوحيد هو GITHUB_TOKEN المولَّد تلقائيًا.
+
+name: update-star-history
+
+on:
+  schedule:
+    - cron: '17 3 1,16 * *'
+      timezone: 'UTC'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-star-history
+  cancel-in-progress: false
+
+env:
+  EXPECTED_REPOSITORY: ${{ github.repository }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WORKSPACE: ${{ runner.temp }}/star-history-workspace
+      COUNT_FILE: ${{ runner.temp }}/star-count.txt
+
+    steps:
+      - name: Clone the repository without credentials
+        run: |
+          set -euo pipefail
+          rm -rf "$WORKSPACE"
+          git clone --depth 1 "https://github.com/${EXPECTED_REPOSITORY}.git" "$WORKSPACE"
+          cd "$WORKSPACE"
+          git -c core.hooksPath=/dev/null config core.hooksPath /dev/null
+          git -c core.hooksPath=/dev/null config user.name "github-actions[bot]"
+          git -c core.hooksPath=/dev/null config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch aggregate Star count only with an ephemeral credential
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$WORKSPACE"
+          count="$(python3 scripts/fetch_star_count.py)"
+          if ! printf '%s' "$count" | grep -Eq '^[0-9]+$'; then
+            echo "unexpected count format" >&2
+            exit 1
+          fi
+          printf '%s\n' "$count" > "$COUNT_FILE"
+          echo "Fetched aggregate count: $count"
+
+      - name: Expose the aggregate count to downstream steps
+        id: count
+        run: |
+          set -euo pipefail
+          lines=()
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            lines+=("$line")
+          done < "$COUNT_FILE"
+          if [ "${#lines[@]}" -ne 1 ]; then
+            echo "expected exactly one count line" >&2
+            exit 1
+          fi
+          printf 'value=%s\n' "${lines[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Record the aggregate count without any credential
+        env:
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+        run: |
+          set -euo pipefail
+          cd "$WORKSPACE"
+          python3 scripts/star_history.py record --count-file "$COUNT_FILE" --force
+          git -c core.hooksPath=/dev/null diff --name-only
+
+      - name: Publish through a verified pull request with an ephemeral credential
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$WORKSPACE"
+
+          # ── التحقق من سلامة الملفات المولَّدة قبل النشر ──────────────────
+          # نلتقط بصمة الملفات الثلاثة ونتحقق منها قبل الدفع، فلا يُنشر شيء
+          # تغيّر بين التوليد والدفع.
+          digest_manifest="$RUNNER_TEMP/star-history.sha256"
+          sha256sum \
+            .github/star-history/history.json \
+            static/image/star-history-light.svg \
+            static/image/star-history-dark.svg \
+            > "$digest_manifest"
+          sha256sum --check --strict "$digest_manifest"
+
+          # ── معرّفات التشغيل: تُستخدم في اسم الفرع، فنتحقّق من شكلها ──────
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid run id" >&2; exit 1; }
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]] || { echo "invalid run attempt" >&2; exit 1; }
+          update_branch="automation/star-history/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          EXPECTED_DEFAULT_BRANCH="$(gh api "repos/$EXPECTED_REPOSITORY" --jq '.default_branch')"
+          base="$(git rev-parse "origin/$EXPECTED_DEFAULT_BRANCH")"
+          head="$(git rev-parse HEAD)"
+
+          # ── حارس التكرار: لا نفتح طلب سحب ثانيًا لنفس التحديث ───────────
+          existing_pr_number="$(gh api "repos/$EXPECTED_REPOSITORY/pulls?state=open&base=$EXPECTED_DEFAULT_BRANCH&per_page=100" --jq "[.[] | select(.head.ref == \"$update_branch\")] | .[0].number // empty")"
+
+          # ── الفرع المؤقّت: يُنشأ فقط إن لم يكن موجودًا ───────────────────
+          if git ls-remote \
+            --exit-code \
+            --heads \
+            origin "refs/heads/$update_branch" >/dev/null 2>&1; then
+            echo "temporary branch already exists: $update_branch"
+          else
+            git -c core.hooksPath=/dev/null checkout -b "$update_branch"
+            git -c core.hooksPath=/dev/null add -- \
+              .github/star-history/history.json \
+              static/image/star-history-light.svg \
+              static/image/star-history-dark.svg
+            git -c core.hooksPath=/dev/null commit -m "docs: update Star History snapshot"
+          fi
+
+          if [ -n "$existing_pr_number" ]; then
+            echo "existing automated Star History pull request: #$existing_pr_number"
+            pr_number="$existing_pr_number"
+          else
+            git \
+            push \
+              "https://x-access-token:${GITHUB_TOKEN}@github.com/${EXPECTED_REPOSITORY}.git" \
+              "HEAD:refs/heads/$update_branch"
+            pr_number="$(gh api --method POST "repos/$EXPECTED_REPOSITORY/pulls" \
+              -f title="docs: update Star History snapshot" \
+              -f head="$update_branch" \
+              -f base="$EXPECTED_DEFAULT_BRANCH" \
+              -f body="Automated Star History snapshot. Please review and merge this pull request manually." \
+              --jq '.number')"
+          fi
+
+          # ── التحقق من محتوى الطلب ────────────────────────────────────────
+          expected_files="$RUNNER_TEMP/expected-files.txt"
+          pr_files="$RUNNER_TEMP/pr-files.txt"
+          git diff --name-only "$base" "$head" | sort > "$expected_files"
+          gh api "repos/$EXPECTED_REPOSITORY/pulls/$pr_number/files?per_page=100" --jq '.[].filename' | sort > "$pr_files"
+          cmp --silent "$expected_files" "$pr_files"
+
+          validate_open_pr() {
+            pr_json="$(gh api "repos/$EXPECTED_REPOSITORY/pulls/$pr_number")"
+            pr_state="$(printf '%s' "$pr_json" | jq -r '.state')"
+            pr_draft="$(printf '%s' "$pr_json" | jq -r '.draft')"
+            pr_base_repo="$(printf '%s' "$pr_json" | jq -r '.base.repo.full_name')"
+            pr_base_ref="$(printf '%s' "$pr_json" | jq -r '.base.ref')"
+            pr_base_sha="$(printf '%s' "$pr_json" | jq -r '.base.sha')"
+            pr_head_repo="$(printf '%s' "$pr_json" | jq -r '.head.repo.full_name')"
+            pr_head_ref="$(printf '%s' "$pr_json" | jq -r '.head.ref')"
+            pr_head_sha="$(printf '%s' "$pr_json" | jq -r '.head.sha')"
+            [[ "$pr_state" == "open" ]] || { echo "pull request is not open" >&2; exit 1; }
+            [[ "$pr_draft" == "false" ]] || { echo "pull request is a draft" >&2; exit 1; }
+            [[ "${pr_base_repo,,}" == "${EXPECTED_REPOSITORY,,}" ]] || { echo "unexpected base repository" >&2; exit 1; }
+            [[ "$pr_base_ref" == "$EXPECTED_DEFAULT_BRANCH" ]] || { echo "unexpected base branch" >&2; exit 1; }
+            [[ "$pr_base_sha" == "$base" ]] || { echo "unexpected base commit" >&2; exit 1; }
+            [[ "${pr_head_repo,,}" == "${EXPECTED_REPOSITORY,,}" ]] || { echo "unexpected head repository" >&2; exit 1; }
+            [[ "$pr_head_ref" == "$update_branch" ]] || { echo "unexpected head branch" >&2; exit 1; }
+            [[ "$pr_head_sha" == "$head" ]] || { echo "unexpected head commit" >&2; exit 1; }
+          }
+
+          validate_open_pr
+          validate_open_pr
+
+          # ── تأكيد أن رأس الفرع ما زال يشير إلى الالتزام المنشور ──────────
+          remote_head="$(gh api "repos/$EXPECTED_REPOSITORY/git/ref/heads/$update_branch" --jq '.object.sha')"
+          [[ "$remote_head" == "$head" ]] || { echo "remote head moved" >&2; exit 1; }
+
+          {
+            echo "### Star History snapshot"
+            echo
+            echo "- Aggregate count: ${{ steps.count.outputs.value }}"
+            echo "- Pull request: #$pr_number"
+            echo "- Branch: $update_branch"
+            echo
+            echo "Please review and merge this pull request manually."
+          } >> "$GITHUB_STEP_SUMMARY"
