@@ -11,6 +11,10 @@
 #      لا دمج آلي، ولا مراجعة، ولا حذف للفرع.
 #
 # الأسرار المطلوبة: لا شيء. الرمز الوحيد هو GITHUB_TOKEN المولَّد تلقائيًا.
+#
+# ملاحظة عن السياقات: `runner.temp` غير متاح في `env` على مستوى الـjob
+# (يقبله GitHub في `env` على مستوى الخطوة فقط)، لذلك تُعرَّف مسارات العمل
+# المؤقّتة في كل خطوة على حدة.
 
 name: update-star-history
 
@@ -29,17 +33,18 @@ concurrency:
 
 env:
   EXPECTED_REPOSITORY: ${{ github.repository }}
+  GIT_TERMINAL_PROMPT: '0'
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      WORKSPACE: ${{ runner.temp }}/star-history-workspace
-      COUNT_FILE: ${{ runner.temp }}/star-count.txt
 
     steps:
       - name: Clone the repository without credentials
+        shell: bash
+        env:
+          WORKSPACE: ${{ runner.temp }}/star-history-workspace
         run: |
           set -euo pipefail
           rm -rf "$WORKSPACE"
@@ -50,8 +55,11 @@ jobs:
           git -c core.hooksPath=/dev/null config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Fetch aggregate Star count only with an ephemeral credential
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          WORKSPACE: ${{ runner.temp }}/star-history-workspace
+          COUNT_FILE: ${{ runner.temp }}/star-count.txt
         run: |
           set -euo pipefail
           cd "$WORKSPACE"
@@ -65,6 +73,9 @@ jobs:
 
       - name: Expose the aggregate count to downstream steps
         id: count
+        shell: bash
+        env:
+          COUNT_FILE: ${{ runner.temp }}/star-count.txt
         run: |
           set -euo pipefail
           lines=()
@@ -79,9 +90,12 @@ jobs:
           printf 'value=%s\n' "${lines[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Record the aggregate count without any credential
+        shell: bash
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          WORKSPACE: ${{ runner.temp }}/star-history-workspace
+          COUNT_FILE: ${{ runner.temp }}/star-count.txt
         run: |
           set -euo pipefail
           cd "$WORKSPACE"
@@ -97,8 +111,10 @@ jobs:
           git -c core.hooksPath=/dev/null diff --name-only
 
       - name: Publish through a verified pull request with an ephemeral credential
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          WORKSPACE: ${{ runner.temp }}/star-history-workspace
         run: |
           set -euo pipefail
           cd "$WORKSPACE"
@@ -160,8 +176,8 @@ jobs:
           else
             git \
             push \
-              "https://x-access-token:${GITHUB_TOKEN}@github.com/${EXPECTED_REPOSITORY}.git" \
-              "HEAD:refs/heads/$update_branch"
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${EXPECTED_REPOSITORY}.git" \
+            "HEAD:refs/heads/$update_branch"
             pr_number="$(gh api --method POST "repos/$EXPECTED_REPOSITORY/pulls" \
               -f title="docs: update Star History snapshot" \
               -f head="$update_branch" \
