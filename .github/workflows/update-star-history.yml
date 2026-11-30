@@ -85,7 +85,15 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORKSPACE"
-          python3 scripts/star_history.py record --count-file "$COUNT_FILE" --force
+          # أول تشغيل في المستودع: لا توجد حالة سابقة، فنُنشئ سجلّ النجوم من
+          # الصفر. بعد ذلك: نضيف لقطة جديدة إلى السجلّ القائم.
+          # (استدعاء record مباشرة على مستودع جديد يفشل بـ«history state is
+          #  missing» — تحقّقتُ من ذلك عمليًا قبل الدمج.)
+          if [ -f .github/star-history/history.json ]; then
+            python3 scripts/star_history.py record --count-file "$COUNT_FILE" --force
+          else
+            python3 scripts/star_history.py initialize --count-file "$COUNT_FILE"
+          fi
           git -c core.hooksPath=/dev/null diff --name-only
 
       - name: Publish through a verified pull request with an ephemeral credential
@@ -94,6 +102,19 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORKSPACE"
+
+          # ── حارس «لا جديد»: عند عدم تغيّر اللقطة (تشغيل يدوي مرتين في
+          #    اليوم نفسه) لا يوجد ما يُنشر. نخرج بنجاح بدل أن يفشل
+          #    `git commit` بغياب تغييرات ويظهر CI أحمر بلا سبب.
+          #    `git status --porcelain` يشمل الملفات غير المتتبَّعة، وهو ما
+          #    ينشئه `initialize` في أول تشغيل للمستودع.
+          if [ -z "$(git status --porcelain -- \
+            .github/star-history/history.json \
+            static/image/star-history-light.svg \
+            static/image/star-history-dark.svg)" ]; then
+            echo "no Star History changes to publish; skipping pull request"
+            exit 0
+          fi
 
           # ── التحقق من سلامة الملفات المولَّدة قبل النشر ──────────────────
           # نلتقط بصمة الملفات الثلاثة ونتحقق منها قبل الدفع، فلا يُنشر شيء
