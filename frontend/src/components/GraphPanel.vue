@@ -236,12 +236,18 @@
 </template>
 
 <script setup>
-import { entityTypeLabel, relationTypeLabel } from '../utils/ontologyLabels'
+import { entityTypeLabel, relationTypeLabel, registerOntology } from '../utils/ontologyLabels'
+import { truncateByWidth, resolveLabelCollisions } from '../utils/graphLabels'
 import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import * as d3 from 'd3'
+
+const { locale } = useI18n()
 
 const props = defineProps({
   graphData: Object,
+  // مخطط المشروع (بما فيه label_ar) — لتُعرض أسماء العلاقات والعناصر بالعربية
+  ontology: Object,
   loading: Boolean,
   currentPhase: Number,
   isSimulating: Boolean
@@ -256,6 +262,21 @@ const showEdgeLabels = ref(true) // 默认显示边标签
 const expandedSelfLoops = ref(new Set()) // 展开的自环项
 const showSimulationFinishedHint = ref(false) // 模拟结束后的提示
 const wasSimulating = ref(false) // 追踪之前是否在模拟中
+
+// نتعلّم الأسماء العربية من مخطط المشروع فتظهر كل التسميات بالعربية.
+// بدون هذا تبقى أسماء العلاقات إنجليزية: registerOntology كان يُستدعى في
+// شاشتين فقط، وبقيت الخمس الأخرى تعرض الأسماء الأصلية.
+watch(() => props.ontology, (value) => {
+  registerOntology(value)
+}, { immediate: true })
+
+// إزاحة اسم العقد تحت مركزه (تُستعمل في سمة y)
+const NODE_LABEL_DY = 18
+// أقصى عرض للتسمية قبل القصّ (بالبكسل) — يُقاس على النص فعليًا
+const EDGE_LABEL_MAX_WIDTH = 78
+const NODE_LABEL_MAX_WIDTH = 92
+// فوق هذا العدد من العلاقات يتوقّف حساب تفادي التداخل (حفاظًا على الأداء)
+const MAX_COLLISION_EDGES = 120
 
 // 关闭模拟结束提示
 const dismissFinishedHint = () => {
@@ -405,12 +426,16 @@ const renderGraph = () => {
       
       const allSelfLoops = selfLoopEdges[e.source_node_uuid]
       const nodeName = nodeMap[e.source_node_uuid]?.name || 'Unknown'
+      // اسم الحلقة الذاتية مولَّد هنا لا من الخادم، فنترجمه كما تُترجم الواجهة
+      const selfLoopName = locale.value === 'ar'
+        ? `علاقات ذاتية (${allSelfLoops.length})`
+        : `Self Relations (${allSelfLoops.length})`
       
       edges.push({
         source: e.source_node_uuid,
         target: e.target_node_uuid,
         type: 'SELF_LOOP',
-        name: `Self Relations (${allSelfLoops.length})`,
+        name: selfLoopName,
         curvature: 0,
         isSelfLoop: true,
         rawData: {
@@ -616,14 +641,42 @@ const renderGraph = () => {
       }
     })
 
+  // ── قياس التسميات مرة واحدة ────────────────────────────────────────
+  // القصّ كان بعدد محارف ثابت («Human R…») فيقفز إلى «…Human R» داخل واجهة
+  // عربية لأن اتجاه الصفحة RTL يعيد ترتيب علامة الحذف. الآن نقيس العرض
+  // الفعلي بالبكسل ونقصّ عليه، فيخرج «Human Ri…» في الاتجاه الصحيح.
+  const applyLabelText = (selection, textOf, maxWidth) => {
+    selection.each(function (d) {
+      const el = this
+      const full = String(textOf(d) || '')
+      if (!full) return
+      const measure = (value) => {
+        el.textContent = value
+        return el.getComputedTextLength ? el.getComputedTextLength() : 0
+      }
+      if (!measure(full)) {
+        // اللوحة مخفية فلا يمكن القياس: نُبقي النص كاملًا بلا قصّ
+        el.textContent = full
+        return
+      }
+      el.textContent = truncateByWidth(measure, full, maxWidth)
+      const bbox = el.getBBox()
+      const anchorX = parseFloat(el.getAttribute('x')) || 0
+      const anchorY = parseFloat(el.getAttribute('y')) || 0
+      d._labelBox = {
+        offsetLeft: bbox.x - anchorX,
+        offsetTop: bbox.y - anchorY,
+        width: bbox.width,
+        height: bbox.height
+      }
+    })
+  }
+
   // Link labels
   const linkLabels = linkGroup.selectAll('text')
     .data(edges)
     .enter().append('text')
-    .text(d => {
-      const label = relationTypeLabel(d.name)
-      return label.length > 16 ? label.slice(0, 16) + '…' : label
-    })
+    .text(d => relationTypeLabel(d.name))
     .attr('font-size', '9px')
     .attr('fill', '#666')
     .attr('text-anchor', 'middle')
@@ -631,6 +684,8 @@ const renderGraph = () => {
     .style('cursor', 'pointer')
     .style('pointer-events', 'all')
     .style('font-family', 'system-ui, sans-serif')
+    // اتجاه النص من أول محرف قوي: فلا تقفز علامة الحذف إلى الطرف الخطأ
+    .style('unicode-bidi', 'plaintext')
     .style('display', showEdgeLabels.value ? 'block' : 'none')
     .on('click', (event, d) => {
       event.stopPropagation()
@@ -647,6 +702,8 @@ const renderGraph = () => {
       }
     })
   
+  applyLabelText(linkLabels, d => relationTypeLabel(d.name), EDGE_LABEL_MAX_WIDTH)
+
   // 保存引用供外部控制显隐
   linkLabelsRef = linkLabels
   linkLabelBgRef = linkLabelBg
@@ -733,48 +790,96 @@ const renderGraph = () => {
   const nodeLabels = nodeGroup.selectAll('text')
     .data(nodes)
     .enter().append('text')
-    .text(d => d.name.length > 8 ? d.name.substring(0, 8) + '…' : d.name)
+    .text(d => d.name)
     .attr('font-size', '11px')
     .attr('fill', '#333')
     .attr('font-weight', '500')
-    .attr('dx', 14)
-    .attr('dy', 4)
+    // الاسم تحت العقدة في المنتصف: لا يعتمد على اتجاه الصفحة، فلا يركب
+    // على الدائرة ولا ينزاح للجهة الخطأ في الواجهة العربية
+    .attr('text-anchor', 'middle')
     .style('pointer-events', 'none')
     .style('font-family', 'system-ui, sans-serif')
+    // هالة بيضاء خلف النص حتى يبقى مقروءًا فوق تسميات العلاقات والحواف
+    .style('paint-order', 'stroke')
+    .style('stroke', '#fff')
+    .style('stroke-width', '3px')
+    .style('stroke-linejoin', 'round')
+    .style('unicode-bidi', 'plaintext')
+
+  applyLabelText(nodeLabels, d => d.name, NODE_LABEL_MAX_WIDTH)
 
   simulation.on('tick', () => {
     // 更新曲线路径
     link.attr('d', d => getLinkPath(d))
-    
-    // 更新边标签位置（无旋转，水平显示更清晰）
-    linkLabels.each(function(d) {
-      const mid = getLinkMidpoint(d)
+
+    // ── مواضع التسميات مع تفادي التداخل ──────────────────────────────
+    // قبل الإصلاح كانت كل تسمية في منتصف المنحنى فقط، فتتراكم فوق أسماء
+    // العقد وفوق بعضها (كما في «subordinate to» فوق اسم العقدة).
+    // الترتيب: أسماء العقد أولًا (أهمّية أعلى)، ثم تسميات العلاقات التي
+    // تتجنّبها بدل أن تركب فوقها.
+    const boxOf = (d, x, y) => {
+      const box = d._labelBox
+      if (!box) return { left: x, right: x, top: y, bottom: y }
+      return {
+        left: x + box.offsetLeft,
+        right: x + box.offsetLeft + box.width,
+        top: y + box.offsetTop,
+        bottom: y + box.offsetTop + box.height
+      }
+    }
+
+    // ① أسماء العقد: تُزيح عن بعضها
+    const nodeRects = nodes.map(d => boxOf(d, d.x, d.y + NODE_LABEL_DY))
+    const nodeShifts = resolveLabelCollisions(nodeRects, { step: 10, maxSteps: 4 })
+    const reserved = nodeRects.map((rect, i) => ({
+      left: rect.left,
+      right: rect.right,
+      top: rect.top + nodeShifts[i],
+      bottom: rect.bottom + nodeShifts[i]
+    }))
+
+    nodeLabels.each(function (d, i) {
       d3.select(this)
-        .attr('x', mid.x)
-        .attr('y', mid.y)
+        .attr('x', d.x)
+        .attr('y', d.y + NODE_LABEL_DY + nodeShifts[i])
+    })
+
+    // ② تسميات العلاقات: تتجنّب أسماء العقد ثم بعضها
+    const edgeRects = edges.map(d => {
+      const mid = getLinkMidpoint(d)
+      const rect = boxOf(d, mid.x, mid.y)
+      rect.mid = mid
+      return rect
+    })
+    const edgeShifts = edges.length <= MAX_COLLISION_EDGES
+      ? resolveLabelCollisions(edgeRects, { step: 11, maxSteps: 6, reserved })
+      : edgeRects.map(() => 0)
+
+    // 更新边标签位置（无旋转，水平显示更清晰）
+    linkLabels.each(function(d, i) {
+      const rect = edgeRects[i]
+      d3.select(this)
+        .attr('x', rect.mid.x)
+        .attr('y', rect.mid.y + edgeShifts[i])
         .attr('transform', '') // 移除旋转，保持水平
     })
-    
+
     // 更新边标签背景
     linkLabelBg.each(function(d, i) {
-      const mid = getLinkMidpoint(d)
-      const textEl = linkLabels.nodes()[i]
-      const bbox = textEl.getBBox()
+      const rect = edgeRects[i]
+      const box = d._labelBox
+      if (!box) return
       d3.select(this)
-        .attr('x', mid.x - bbox.width / 2 - 4)
-        .attr('y', mid.y - bbox.height / 2 - 2)
-        .attr('width', bbox.width + 8)
-        .attr('height', bbox.height + 4)
+        .attr('x', rect.mid.x + box.offsetLeft - 4)
+        .attr('y', rect.mid.y + edgeShifts[i] + box.offsetTop - 2)
+        .attr('width', box.width + 8)
+        .attr('height', box.height + 4)
         .attr('transform', '') // 移除旋转
     })
 
     node
       .attr('cx', d => d.x)
       .attr('cy', d => d.y)
-
-    nodeLabels
-      .attr('x', d => d.x)
-      .attr('y', d => d.y)
   })
   
   // 点击空白处关闭详情面板
