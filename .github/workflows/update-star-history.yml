@@ -150,7 +150,6 @@ jobs:
 
           EXPECTED_DEFAULT_BRANCH="$(gh api "repos/$EXPECTED_REPOSITORY" --jq '.default_branch')"
           base="$(git rev-parse "origin/$EXPECTED_DEFAULT_BRANCH")"
-          head="$(git rev-parse HEAD)"
 
           # ── حارس التكرار: لا نفتح طلب سحب ثانيًا لنفس التحديث ───────────
           existing_pr_number="$(gh api "repos/$EXPECTED_REPOSITORY/pulls?state=open&base=$EXPECTED_DEFAULT_BRANCH&per_page=100" --jq "[.[] | select(.head.ref == \"$update_branch\")] | .[0].number // empty")"
@@ -161,6 +160,9 @@ jobs:
             --heads \
             origin "refs/heads/$update_branch" >/dev/null 2>&1; then
             echo "temporary branch already exists: $update_branch"
+            # الفرع موجود سلفًا: نجلبه لنقارن ملفاته بالطلب المفتوح
+            git fetch --depth 1 origin "$update_branch"
+            head="$(git rev-parse FETCH_HEAD)"
           else
             git -c core.hooksPath=/dev/null checkout -b "$update_branch"
             git -c core.hooksPath=/dev/null add -- \
@@ -168,6 +170,10 @@ jobs:
               static/image/star-history-light.svg \
               static/image/star-history-dark.svg
             git -c core.hooksPath=/dev/null commit -m "docs: update Star History snapshot"
+            # رأس الفرع يُلتقط بعد النشر لا قبله. كان يُلتقط قبل الـcommit
+            # فيساوي base، فتُحسب قائمة ملفات فارغة وتُقارن بملفات الطلب
+            # فتفشل الخطوة رغم صحة الطلب (خطأ ظهر في التشغيلات الحقيقية).
+            head="$(git rev-parse HEAD)"
           fi
 
           if [ -n "$existing_pr_number" ]; then
