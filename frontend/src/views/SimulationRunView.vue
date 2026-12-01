@@ -51,6 +51,7 @@
       <div class="panel-wrapper left" :class="{ 'mobile-hidden': viewMode === 'workbench' }" :style="leftPanelStyle">
         <GraphPanel 
           :graphData="graphData"
+          :ontology="projectData?.ontology"
           :loading="graphLoading"
           :currentPhase="3"
           :isSimulating="isSimulating"
