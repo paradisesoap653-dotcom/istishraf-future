@@ -46,6 +46,7 @@
       <div class="panel-wrapper left" :class="{ 'mobile-hidden': viewMode === 'workbench' }" :style="leftPanelStyle">
         <GraphPanel 
           :graphData="graphData"
+          :ontology="projectData?.ontology"
           :loading="graphLoading"
           :currentPhase="2"
           @refresh="refreshGraph"
@@ -72,7 +73,6 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { registerOntology } from '../utils/ontologyLabels'
 import { useRoute, useRouter } from 'vue-router'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
@@ -118,11 +118,6 @@ const rightPanelStyle = computed(() => {
   if (viewMode.value === 'graph') return { width: '0%', opacity: 0, transform: 'translateX(20px)' }
   return { width: '50%', opacity: 1, transform: 'translateX(0)' }
 })
-
-// نتعلّم الأسماء العربية من مخطط المشروع فيُعرض المخطط والعلاقات بالعربية
-watch(() => projectData.value?.ontology, (value) => {
-  registerOntology(value)
-}, { immediate: true })
 
 // --- Status Computed ---
 const statusClass = computed(() => {

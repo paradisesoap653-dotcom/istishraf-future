@@ -170,25 +170,35 @@ function lookup(map, name) {
 /** الاسم العربي لنوع كيان: label_ar من الخادم ← القاموس ← الاسم الأصلي */
 export function entityTypeLabel(item) {
   if (typeof item === 'string') {
-    return lookup(ENTITY_TYPE_AR, item) || dynamicLabels.entities[item] || item
+    return lookup(ENTITY_TYPE_AR, item) || lookup(dynamicLabels.entities, item) || item
   }
   if (!item) return ''
   const fromServer = (item.label_ar || item.labelAr || '').trim()
   if (fromServer) return fromServer
   return lookup(ENTITY_TYPE_AR, item.name) ||
-    dynamicLabels.entities[item.name] || item.name || ''
+    lookup(dynamicLabels.entities, item.name) || item.name || ''
 }
 
-/** الاسم العربي لنوع علاقة */
+/**
+ * الاسم العربي لنوع علاقة.
+ *
+ * المطابقة على dynamicLabels تتم بنفس تطبيع القاموس الثابت: اسم نوع العلاقة
+ * في مخطط المشروع UPPER_SNAKE_CASE («SUBORDINATE_TO») بينما اسمها في بيانات
+ * الشبكة عبارة إنجليزية («subordinate to»). وكان البحث بمطابقة حرفية
+ * فقط، فلا تصل التسمية العربية أبدًا ويظهر الاسم الإنجليزي في واجهة عربية.
+ */
 export function relationTypeLabel(item) {
   if (typeof item === 'string') {
-    return lookup(RELATION_TYPE_AR, item) || dynamicLabels.relations[item] || item.replace(/_/g, ' ')
+    return lookup(RELATION_TYPE_AR, item) ||
+      lookup(dynamicLabels.relations, item) ||
+      item.replace(/_/g, ' ')
   }
   if (!item) return ''
   const fromServer = (item.label_ar || item.labelAr || '').trim()
   if (fromServer) return fromServer
   return lookup(RELATION_TYPE_AR, item.name) ||
-    dynamicLabels.relations[item.name] || String(item.name || '').replace(/_/g, ' ')
+    lookup(dynamicLabels.relations, item.name) ||
+    String(item.name || '').replace(/_/g, ' ')
 }
 
 /** نص إنجليزي يبقى للعرض الثانوي (مفتاح تقني صغير تحت العربي) */
