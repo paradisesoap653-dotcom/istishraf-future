@@ -196,9 +196,13 @@ export const getPlatformInputs = (simulationId) =>
 export const savePlatformInputs = (simulationId, inputs) =>
   service.post(`/api/simulation/${simulationId}/platform-inputs`, { inputs })
 
-// قراءة عدد متابعي صفحة فيسبوك من رابطها (SerpApi)
+// قراءة متابعين حساب ومنشوراته الحقيقية من رابطه (فيسبوك/تيك توك/إكس) عبر SerpApi
+export const lookupPlatformProfile = (simulationId, url, platform = 'auto') =>
+  service.post(`/api/simulation/${simulationId}/platform-inputs/lookup`, { platform, url })
+
+// للتوافق: قراءة صفحة فيسبوك
 export const lookupFacebookProfile = (simulationId, url) =>
-  service.post(`/api/simulation/${simulationId}/platform-inputs/lookup`, { platform: 'facebook', url })
+  lookupPlatformProfile(simulationId, url, 'facebook')
 
 // قياس اهتمام البحث عن كلمة في بلد (Google Trends) وحفظه كمعطى
 export const fetchSearchInterest = (simulationId, keyword, geo = 'SD') =>
