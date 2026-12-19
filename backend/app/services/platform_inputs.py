@@ -106,7 +106,7 @@ def validate(raw: Any, platforms: Optional[Sequence[str]] = None) -> Dict[str, D
             kept[field] = min(number, MAX_VALUE)
         if kept:
             # الرقم القادم من فيسبوك مختصر (2.8K) فنعلّمه تقريبيًا
-            if key == 'facebook' and values.get('followers_approx'):
+            if key in ('facebook', 'tiktok', 'twitter') and values.get('followers_approx'):
                 kept['followers_approx'] = 1
             clean[key] = kept
     return clean
