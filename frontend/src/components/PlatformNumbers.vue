@@ -40,23 +40,37 @@
             />
           </div>
 
-          <div v-if="group.platform === 'facebook' && serpReady" class="pnums-lookup">
-            <label for="fb-page-url">أو اقرأ المتابعين من رابط الصفحة</label>
+          <div v-if="serpReady && lookupPlatforms.includes(group.platform)" class="pnums-lookup">
+            <label :for="`${group.platform}-page-url`">أو اقرأ المتابعين والمنشورات الحقيقية من رابط الحساب</label>
             <div class="pnums-lookup-row">
               <input
-                id="fb-page-url"
+                :id="`${group.platform}-page-url`"
                 type="text"
                 dir="ltr"
-                placeholder="facebook.com/yourpage"
-                v-model="fbUrl"
-                @keyup.enter="readFacebook"
+                :placeholder="lookupPlaceholder(group.platform)"
+                v-model="lookupState[group.platform].url"
+                @keyup.enter="readFromLink(group.platform)"
               />
-              <button type="button" class="pnums-mini" :disabled="fbBusy" @click="readFacebook">
-                {{ fbBusy ? '…' : 'اقرأ' }}
+              <button
+                type="button"
+                class="pnums-mini"
+                :disabled="lookupState[group.platform].busy"
+                @click="readFromLink(group.platform)"
+              >
+                {{ lookupState[group.platform].busy ? '…' : 'اقرأ' }}
               </button>
             </div>
-            <p v-if="fbNote" class="pnums-note pnums-note--small" :class="{ 'pnums-note--err': fbNoteError }">
-              {{ fbNote }}
+            <p
+              v-if="lookupState[group.platform].note"
+              class="pnums-note pnums-note--small"
+              :class="{ 'pnums-note--err': lookupState[group.platform].noteError }"
+            >
+              {{ lookupState[group.platform].note }}
+            </p>
+          </div>
+          <div v-else-if="group.platform === 'whatsapp'" class="pnums-lookup">
+            <p class="pnums-note pnums-note--small">
+              واتساب منصّة مغلقة — لا يمكن قراءة الأرقام من الرابط. اكتبها يدويًا إن عرفتها.
             </p>
           </div>
         </div>
@@ -132,7 +146,7 @@ import { onMounted, reactive, ref } from 'vue'
 import {
   fetchSearchInterest,
   getPlatformInputs,
-  lookupFacebookProfile,
+  lookupPlatformProfile,
   savePlatformInputs
 } from '../api/simulation'
 
@@ -160,10 +174,17 @@ const shareChips = ref([])
 const draftSaved = ref(false)
 const draftKey = () => `istishraf_pnums_draft_${props.simulationId}`
 const serpReady = ref(false)
-const fbUrl = ref('')
-const fbBusy = ref(false)
-const fbNote = ref('')
-const fbNoteError = ref(false)
+const lookupPlatforms = ['facebook', 'tiktok', 'twitter']
+const lookupState = reactive({
+  facebook: { url: '', busy: false, note: '', noteError: false },
+  tiktok: { url: '', busy: false, note: '', noteError: false },
+  twitter: { url: '', busy: false, note: '', noteError: false }
+})
+const lookupPlaceholder = (platform) => ({
+  facebook: 'facebook.com/yourpage',
+  tiktok: 'tiktok.com/@youraccount',
+  twitter: 'x.com/youraccount'
+}[platform] || 'https://…')
 const trendKeyword = ref('')
 const trendBusy = ref(false)
 const trendNote = ref('')
@@ -305,38 +326,43 @@ const arNum = (value) =>
     .replace(/[0-9]/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)])
     .replace('.', '٫')
 
-const readFacebook = async () => {
-  if (fbBusy.value) return
-  const ref = String(fbUrl.value || '').trim()
+const LOOKUP_LABELS = { facebook: 'فيسبوك', tiktok: 'تيك توك', twitter: 'إكس' }
+
+const readFromLink = async (platform) => {
+  const st = lookupState[platform]
+  if (!st || st.busy) return
+  const ref = String(st.url || '').trim()
   if (!ref) {
-    fbNoteError.value = true
-    fbNote.value = 'الصق رابط الصفحة أولًا.'
+    st.noteError = true
+    st.note = 'الصق رابط الحساب أولًا.'
     return
   }
-  fbBusy.value = true
-  fbNoteError.value = false
-  fbNote.value = 'جارٍ القراءة من فيسبوك…'
+  st.busy = true
+  st.noteError = false
+  st.note = `جارٍ القراءة من ${LOOKUP_LABELS[platform] || platform}…`
   try {
-    const res = await lookupFacebookProfile(props.simulationId, ref)
+    const res = await lookupPlatformProfile(props.simulationId, ref, platform)
     const data = res?.data || res || {}
-    if (!data.followers) throw new Error('لم يصل عدد متابعين')
-    if (!form.facebook) form.facebook = {}
-    form.facebook.followers = data.followers
-    form.facebook.followers_approx = 1
-    fbNoteError.value = false
-    const name = data.name ? `«${data.name}»: ` : ''
-    fbNote.value = `${name}${data.followers_text || data.followers} متابع تقريبًا (كما يعرضه فيسبوك). راجعه ثم اضغط «احفظ الأرقام».`
+    if (!form[platform]) form[platform] = {}
+    if (data.followers) {
+      form[platform].followers = data.followers
+      form[platform].followers_approx = 1
+    }
+    st.noteError = false
+    st.note = data.note
+      ? `${data.name ? `«${data.name}»: ` : ''}${data.note} راجع الأرقام ثم اضغط «احفظ الأرقام».`
+      : 'لم نجد بيانات عامة لهذا الرابط — جرّب رابطًا آخر أو اترك الأرقام فارغة.'
     persistDraft()
   } catch (err) {
-    fbNoteError.value = true
+    st.noteError = true
     const status = err?.response?.status
     const msg = err?.response?.data?.error
-    if (status === 503) fbNote.value = msg || 'خدمة قراءة الروابط غير مفعّلة.'
-    else if (status === 400) fbNote.value = msg || 'الرابط غير صالح.'
-    else if (status) fbNote.value = msg || `تعذر القراءة (${status}).`
-    else fbNote.value = 'تعذر الوصول إلى الخدمة (شبكة).'
+    if (status === 503) st.note = msg || 'خدمة قراءة الروابط غير مفعّلة.'
+    else if (status === 400) st.note = msg || 'الرابط غير صالح.'
+    else if (status) st.note = msg || `تعذر القراءة (${status}).`
+    else st.note = 'تعذر الوصول إلى الخدمة (شبكة).'
   } finally {
-    fbBusy.value = false
+    st.busy = false
   }
 }
 
@@ -381,7 +407,13 @@ const clear = async () => {
   if (form.contact) form.contact.phone = ''
   interest.value = null
   trendNote.value = ''
-  fbNote.value = ''
+  lookupPlatforms.forEach((p) => {
+    if (lookupState[p]) {
+      lookupState[p].url = ''
+      lookupState[p].note = ''
+      lookupState[p].noteError = false
+    }
+  })
   await save()
 }
 
