@@ -1,0 +1,17 @@
+{
+  "ongoing_interval_days": 13,
+  "reconstruction": {
+    "daily": [],
+    "generated_at": "2027-01-01T10:59:30Z",
+    "method": "aggregate_snapshot_only"
+  },
+  "repository": "666ghj/MiroFish",
+  "schema_version": 1,
+  "snapshots": [
+    {
+      "at": "2027-01-01T10:59:30Z",
+      "stars": 89099
+    }
+  ],
+  "timezone": "UTC"
+}
